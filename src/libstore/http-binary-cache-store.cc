@@ -95,14 +95,22 @@ StorePaths HttpBinaryCacheStore::topoSortPaths(const StorePathSet & paths)
     StorePathSet referencesClosureSet;
 
     /* Traverse the references closure that is also present in the starting set
-       in an asynchronous manner. */
+       in an asynchronous manner. A path the store does not have has no references,
+       as in Store::topoSortPaths, so one missing path does not fail the whole sort. */
     computeClosure<StorePath>(
         paths,
         referencesClosureSet,
         [this, &paths, &pathInfos](const StorePath & path) -> asio::awaitable<StorePathSet> {
             StorePathSet res;
-            auto info = co_await callbackToAwaitable<ref<const ValidPathInfo>>(
-                [this, path](Callback<ref<const ValidPathInfo>> cb) { queryPathInfo(path, std::move(cb)); });
+            std::shared_ptr<const ValidPathInfo> maybeInfo;
+            try {
+                maybeInfo = (co_await callbackToAwaitable<ref<const ValidPathInfo>>(
+                                 [this, path](Callback<ref<const ValidPathInfo>> cb) { queryPathInfo(path, std::move(cb)); }))
+                                .get_ptr();
+            } catch (InvalidPath &) {
+                co_return res;
+            }
+            auto info = ref<const ValidPathInfo>(maybeInfo);
 
             for (auto & ref : info->references)
                 /* Don't traverse into items that don't exist in our starting set. */
@@ -115,7 +123,10 @@ StorePaths HttpBinaryCacheStore::topoSortPaths(const StorePathSet & paths)
             co_return res;
         });
 
-    auto result = topoSort(paths, [&](const StorePath & path) { return pathInfos.at(path)->references; });
+    auto result = topoSort(paths, [&](const StorePath & path) {
+        auto i = pathInfos.find(path);
+        return i == pathInfos.end() ? StorePathSet() : i->second->references;
+    });
 
     return std::visit(
         overloaded{

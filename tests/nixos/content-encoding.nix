@@ -181,6 +181,16 @@ in
     log_headers = machine.succeed(f"curl -I http://localhost/cache/log/{drvName} 2>&1")
     assert "content-encoding: br" in log_headers.lower(), f"Expected 'content-encoding: br' for log file, but headers were: {log_headers}"
 
+    # path-info over HTTP reports a path the cache lacks as null, as for a local or file store,
+    # instead of failing the whole query: one missing path must not hide the others.
+    import json
+    missingPath = "/nix/store/" + "0" * 32 + "-missing"
+    path_info = json.loads(machine.succeed(f"""
+      nix path-info --json --json-format 1 --store 'http://localhost/cache' {outPath} {missingPath}
+    """))
+    assert path_info[missingPath] is None, f"Expected null for the missing path, got: {path_info}"
+    assert path_info[outPath]["narHash"], f"Expected path info for {outPath}, got: {path_info}"
+
     # Test fetching from cache
     machine.succeed(f"nix copy --from 'http://localhost/cache' --no-check-sigs {outPath}")
 
